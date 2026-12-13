@@ -1,0 +1,10 @@
+{
+  "name": "wb-credits-overlay",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {
+    "playwright-core": "^1.49.0",
+    "ws": "^8.23.2"
+  }
+}

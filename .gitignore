@@ -1,0 +1,12 @@
+node_modules/
+*.log
+*.pid
+state.json
+debug.json
+profile/
+.workbuddy-credit-widget/
+.DS_Store
+Thumbs.db
+*.tmp
+.vscode/
+.idea/

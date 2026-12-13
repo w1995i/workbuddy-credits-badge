@@ -1,0 +1,19 @@
+{
+  "remain": "剩余",
+  "unit": "积分",
+  "refreshing": "刷新中…",
+  "needLogin": "点击登录",
+  "unknown": "剩余 —",
+  "unlimited": "无限",
+  "menuRefresh": "立即刷新",
+  "menuOpen": "打开积分页面",
+  "menuFollow": "跟随 WorkBuddy 窗口",
+  "menuReset": "重置到输入框右侧",
+  "menuLog": "查看日志",
+  "menuQuit": "退出悬浮窗",
+  "tipOk": "更新于 {time}｜双击打开积分页面，右键更多",
+  "tipStale": "数据已过期（{time}）｜单击刷新",
+  "tipNeedLogin": "需要登录网页版 WorkBuddy，单击打开浏览器",
+  "tipUnknown": "未取到积分，双击重试",
+  "totalOf": "总额 {total}"
+}
