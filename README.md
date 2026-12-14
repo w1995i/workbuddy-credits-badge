@@ -18,6 +18,8 @@
 
 - **0 依赖注入**：只往渲染进程 DOM 里塞一个 Shadow DOM 节点，卸载即消失
 - **实时**：常驻无头页面 5 秒轮询一次接口，数值变化 5~7 秒内可见
+- **认不到锚点就隐身**：找不到「默认权限」按钮（非对话页、全屏页盖住输入框）时自动隐藏，不会贴到别的按钮或正文上
+- **与工具栏同款字**：字体、字号、字重、字距直接读锚点按钮的计算样式，图标与数字垂直居中对齐
 - **主题自适应**：浅色/深色跟随页面背景自动切换前景色
 - **两种模式**：`embed`（默认，内嵌）／`overlay`（置顶 WinForms 胶囊，备用）
 
@@ -142,6 +144,16 @@ powershell -File "$env:USERPROFILE\.workbuddy\plugins\marketplaces\workbuddy-plu
 
 胶囊状态：余额 ≤ 20 转红字，包月不限量显示 `∞`，`auth` 显示「登录」，接口异常显示 `--`。悬停显示 `剩余 x / total　更新 hh:mm`，点击跳到积分页。
 
+外观想改就动 `inject.js`：
+
+| 想改什么 | 位置 |
+|---|---|
+| 数字/图标颜色 | `var gray = light ? '#3c414b' : '#c9ced6'`（浅色 / 深色） |
+| 低余额警示色 | `var warnFg` |
+| 与「默认权限」的间距 | `GAP_PX`（当前 `-8`，负值=往左压） |
+| 图标形状 | `ICON` 里的 SVG path（15×15，`currentColor` 描边） |
+| 悬停底色 | `hoverBg` |
+
 ---
 
 ## 目录结构
@@ -178,6 +190,8 @@ powershell -File "$env:USERPROFILE\.workbuddy\plugins\marketplaces\workbuddy-plu
 |---|---|
 | `agent.log` 里没有 `connected target` | WorkBuddy 不是带环境变量启动的，或端口被占。确认 `[Environment]::GetEnvironmentVariable('WORKBUDDY_REMOTE_DEBUGGING_PORT','User')` 有值，并且**重启过** WorkBuddy |
 | 胶囊位置偏了 | 定位靠 `.cr-permission-setting` 类名 + 高度启发式（`inject.js` 的 `findPill` / `pickBox`）。UI 大改版就改这两个函数；纯微调改 `GAP_PX` |
+| 胶囊不显示 | 说明没认到锚点，属预期行为：`findPill` 只认 `.cr-permission-setting` 或含「默认权限」的按钮，且要求它真的露在最上层（`isExposed` 用 `elementFromPoint` 判断）。非对话页、被全屏层盖住时会自动隐藏，回到对话页自动恢复。想看细节就查 `agent.log` 里的 `hidden:true` |
+| 数字和图标不居中 / 字体不一样 | 字体来自锚点按钮（`syncFont`），数字行高写死 `15px`（= 图标尺寸）。锚点字号变了会跟着变；对齐残差 0.5px 是文字栅格整像素吸附的下限，正常 |
 | 显示 `--` | 接口字段改名。看 `live.log` 的 `http 4xx` / `parse fail`，把新字段加进 `live-credits.mjs` 的 `parseBody` |
 | 显示「登录」 | 登录态失效，跑一次 `fetch-credits.mjs --login` |
 | 内存占用高 | 常驻无头 Chrome 约 100~150MB。把 `WB_LIVE_MS` 调大，或停掉 `live-credits.mjs` 只留兜底抓取 |
