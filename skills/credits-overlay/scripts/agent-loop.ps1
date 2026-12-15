@@ -6,7 +6,7 @@ if (-not $got) { exit 0 }
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $jsAgent = Join-Path $here 'agent.mjs'
-$jsLive = Join-Path $here 'live-credits.mjs'
+$jsLive = Join-Path $here 'live-direct.mjs'
 
 $node = $null
 $root = Join-Path $env:USERPROFILE '.workbuddy\binaries\node\versions'
@@ -28,7 +28,7 @@ Say "started (mutex held) node=$node"
 
 # 由计划任务托管，守护两个子进程，任一退出立即拉起：
 #   agent.mjs        CDP 注入胶囊
-#   live-credits.mjs 常驻无头 Chrome 轮询真实余额（5 秒）
+#   live-direct.mjs  解密桌面端凭据直连计费接口（5 秒，无浏览器）
 $a = $null
 $l = $null
 while ($true) {

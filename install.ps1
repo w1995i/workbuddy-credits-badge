@@ -11,7 +11,7 @@ Write-Host '[1/5] 拷贝插件到' $dst
 New-Item -ItemType Directory -Force -Path $dst | Out-Null
 robocopy $here $dst /E /NFL /NDL /NJH /NJS /XD node_modules .git docs | Out-Null
 
-Write-Host '[2/5] 安装依赖 (playwright-core, ws)'
+Write-Host '[2/5] 安装依赖 (ws, playwright-core)'
 Push-Location $scripts
 if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
     Pop-Location
@@ -35,10 +35,12 @@ schtasks /Create /TN WorkBuddyCreditsAgent /SC ONLOGON /RL LIMITED /F `
 schtasks /Run /TN WorkBuddyCreditsAgent | Out-Null
 
 Write-Host ''
-Write-Host '完成。还需要两步：'
-Write-Host '  1) 重启 WorkBuddy（CDP 只在启动时开）'
-Write-Host '  2) 若胶囊显示「登录」，执行一次：'
-Write-Host "     node `"$scripts\fetch-credits.mjs`" --login"
+Write-Host '完成。还需要一步：'
+Write-Host '  重启 WorkBuddy（CDP 只在启动时开）'
 Write-Host ''
-Write-Host '日志：' (Join-Path $data 'agent.log') / (Join-Path $data 'live.log')
+Write-Host '不需要额外登录：脚本直接复用 WorkBuddy 桌面端的登录态，'
+Write-Host '重启后几秒内胶囊就会显示数值。若显示「登录」，重新登录桌面端即可。'
+Write-Host "自测：node `"$scripts\live-direct.mjs`" --once"
+Write-Host ''
+Write-Host '日志：' (Join-Path $data 'agent.log') / (Join-Path $data 'live-direct.log')
 Write-Host '停用：schtasks /End /TN WorkBuddyCreditsAgent'

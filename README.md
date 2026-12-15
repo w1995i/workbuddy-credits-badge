@@ -1,6 +1,6 @@
 # WorkBuddy Credits Badge
 
-把「当前账号剩余积分」嵌进 WorkBuddy 桌面端的输入框工具栏里 —— 不是悬浮窗，不遮挡其他窗口，标题栏缩放位置也不跑。
+把「当前账号剩余积分」嵌进 WorkBuddy 桌面端的输入框工具栏里 —— 不是悬浮窗，不遮挡其他窗口，缩放窗口位置也不跑。
 
 ![screenshot](docs/screenshot.png)
 
@@ -17,7 +17,7 @@
 ```
 
 - **0 依赖注入**：只往渲染进程 DOM 里塞一个 Shadow DOM 节点，卸载即消失
-- **实时**：常驻无头页面 5 秒轮询一次接口，数值变化 5~7 秒内可见
+- **无浏览器取数**：解密 WorkBuddy 桌面端本机登录凭据，直接请求官方计费接口，5 秒一轮，常驻进程约 50MB
 - **认不到锚点就隐身**：找不到「默认权限」按钮（非对话页、全屏页盖住输入框）时自动隐藏，不会贴到别的按钮或正文上
 - **与工具栏同款字**：字体、字号、字重、字距直接读锚点按钮的计算样式，图标与数字垂直居中对齐
 - **主题自适应**：浅色/深色跟随页面背景自动切换前景色
@@ -45,18 +45,32 @@ WorkBuddy 桌面端是 Electron。主进程识别环境变量 `WORKBUDDY_REMOTE_
   └──────────────────────────────────────────────────────────┘
               ↑ CDP WebSocket 127.0.0.1:9333
   ┌───────────┴──────────┐        ┌───────────────────────────┐
-  │ agent.mjs            │        │ live-credits.mjs          │
-  │ 注入 / 定位 / 对账   │        │ 常驻无头 Chrome           │
-  │                      │        │ 页面内 POST 接口，5s 一轮 │
+  │ agent.mjs            │        │ live-direct.mjs           │
+  │ 注入 / 定位 / 对账   │        │ 解密桌面端凭据直连计费接口│
+  │                      │        │ 5s 一轮，无浏览器         │
   └───────────┬──────────┘        └─────────────┬─────────────┘
               └────────── state.json ←──────────┘
 ```
 
-1. `live-credits.mjs` 起一个无头 Chrome（复用本机 Chrome，不下载浏览器），打开 `www.workbuddy.cn`，在**页面上下文里** POST `/billing/meter/get-user-resource-summary`，把 `TotalCredits` 写进 `state.json`
+1. `live-direct.mjs` 读取 WorkBuddy 桌面端的 auth 文件（`%USERPROFILE%\.workbuddy\auth\workbuddy-desktop.info`），解密其中的 `accessToken`，带 `Authorization: Bearer` 直接 POST 官方计费接口，把剩余 / 总额写进 `state.json`
 2. `agent.mjs` 每 2 秒读一次 `state.json`，通过 CDP 把值推给页面里的胶囊；胶囊被 React 重渲染冲掉就重新注入
 3. 胶囊自己在页面里每 300ms 校正一次位置（锚在「默认权限」这个按钮右侧），窗口缩放、布局变化即时跟随，不依赖注入节奏
 
-> **为什么必须在页面里 fetch**：该接口的鉴权不是普通 Cookie，Node/curl 直连带 Cookie 也会 401 `invalid_token`；只有从 `www.workbuddy.cn` 源发出的请求才通。所以保留了一个常驻无头页面（约占 100~150MB 内存）。
+### 取数细节
+
+| 环节 | 做法 |
+|---|---|
+| 凭据存储 | WorkBuddy 5.6+ 把 `accessToken` / `refreshToken` 存成 `{"$wbEncrypted":1,"envelope":"..."}`（AES-256-GCM 信封） |
+| 解密密钥 | 用 WorkBuddy 自带的 Electron 运行时（`ELECTRON_RUN_AS_NODE=1 WorkBuddy-app.exe -e "…"`）调 `workbuddyStorage.loggerGet()` 拿 `atRestSecretKey`，`protectorKey = sha256(atRestSecretKey)`；密钥按需加载、只在内存里 |
+| 鉴权 | `Authorization: Bearer <accessToken>`，附带 `X-User-Id` / `X-Domain`（企业版再加 `X-Enterprise-Id` / `X-Tenant-Id`） |
+| 个人版接口 | `POST https://www.codebuddy.cn/v2/billing/meter/get-user-resource`（国际版域名 `www.workbuddy.ai`） |
+| 企业版接口 | 国内企业账号走 `POST /v2/billing/meter/get-enterprise-user-usage`，`limit - used` 得剩余，`limit=-1` 视为不限量 |
+| 余量算法 | 遍历 `Accounts[]`，按 `CycleCapacitySize / CycleCapacityRemain / CapacityRemain` 累加剩余与总额 |
+| 续期 | token 续期由 WorkBuddy 桌面端自己负责；脚本按 auth 文件 mtime 重读，换号 / 重登自动跟随 |
+
+> 新版直连接口返回的是整数积分（如 `282`）；旧版走无头页面抓 `get-user-resource-summary` 是两位小数（如 `282.55`），两个接口的统计口径略有差异，所以换链路后数值可能差不到 1 分。
+>
+> 旧链路（`live-credits.mjs`，常驻无头 Chrome 页面内 fetch）仍保留在仓库里，需要时可以回退。
 
 ---
 
@@ -67,27 +81,21 @@ WorkBuddy 桌面端是 Electron。主进程识别环境变量 `WORKBUDDY_REMOTE_
 | 项 | 要求 |
 |---|---|
 | 系统 | Windows 10/11（`overlay` 模式依赖 WinForms；`embed` 模式本身跨平台，但脚本是 PowerShell） |
-| WorkBuddy | 桌面端，能正常登录 |
+| WorkBuddy | 桌面端，**已登录**（取数直接复用它的登录态，不需要额外扫码） |
 | Node.js | ≥ 18（WorkBuddy 自带的 node 也能用，脚本会自动去找） |
-| Chrome | 本机已安装（`playwright-core` 只驱动，不下载浏览器） |
+| Chrome | 可选。仅兜底脚本 `fetch-credits.mjs` 和旧版 `live-credits.mjs` 用；直连链路不需要 |
 
 ### 方式 A：一键脚本
 
 ```powershell
-git clone https://github.com/<you>/workbuddy-credits-badge.git
+git clone https://github.com/w1995i/workbuddy-credits-badge.git
 cd workbuddy-credits-badge
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-脚本做四件事：拷到插件目录 → `npm install` → 设 `WORKBUDDY_REMOTE_DEBUGGING_PORT` → 注册登录自启的计划任务。
+脚本做五件事：拷到插件目录 → `npm install` → 设 `WORKBUDDY_REMOTE_DEBUGGING_PORT` → 建运行数据目录 → 注册登录自启的计划任务。
 
-**然后必须重启 WorkBuddy**（CDP 只在启动时开）。第一次运行若显示「登录」字样，执行一次：
-
-```powershell
-node "$env:USERPROFILE\.workbuddy\plugins\marketplaces\workbuddy-plugins-local\credits-overlay\skills\credits-overlay\scripts\fetch-credits.mjs" --login
-```
-
-在弹出的 Chrome 里登录一次 WorkBuddy 网页版，登录态会存在 `%USERPROFILE%\.workbuddy-credit-widget\profile`。
+**然后必须重启 WorkBuddy**（CDP 只在启动时开）。只要重启后 WorkBuddy 处于登录状态，几秒内胶囊就会显示数值 —— 不需要登录网页版、不需要扫码。
 
 ### 方式 B：手动
 
@@ -129,18 +137,19 @@ powershell -File "$env:USERPROFILE\.workbuddy\plugins\marketplaces\workbuddy-plu
 |---|---|---|
 | `WORKBUDDY_REMOTE_DEBUGGING_PORT` | 无 | **必填**，WorkBuddy 的 CDP 端口，设完必须重启 WorkBuddy |
 | `WB_CDP_PORT` | `9333` | agent 连接 WorkBuddy CDP 的端口，要和上面那个环境变量一致 |
-| `WB_LIVE_MS` | `5000` | 实时轮询间隔（毫秒）。想省电/省内存调大到 `15000` |
+| `WB_LIVE_MS` | `5000` | 实时轮询间隔（毫秒）。想省电调大到 `15000` |
 | `WB_AGENT_LOCK_PORT` | `9334` | agent 单实例锁端口 |
-| `WB_LIVE_LOCK_PORT` | `9335` | 轮询器单实例锁端口 |
+| `WB_LIVE_DIRECT_PORT` | `9336` | `live-direct.mjs` 单实例锁端口（旧 `live-credits.mjs` 用 `9335`） |
+| `WORKBUDDY_ELECTRON_BIN` | 自动探测 | WorkBuddy 运行时路径（`WorkBuddy-app.exe`）；默认找 `%LOCALAPPDATA%\Programs\WorkBuddy\versions\<ver>\` 和 `D:\workbuddy\versions\<ver>\` |
 
 运行时文件（`~/.workbuddy-credit-widget/`）：
 
 | 文件 | 内容 |
 |---|---|
 | `state.json` | 唯一事实来源：`{status, credits, total, updatedAt}` |
-| `live.log` | 轮询器日志：每次数值变化、失败次数 |
+| `live-direct.log` | 直连轮询日志：密钥加载、数值变化、失败次数 |
 | `agent.log` | CDP 连接 / 注入 / 定位日志，**排错首选** |
-| `profile\` | Chrome 用户数据目录（登录态） |
+| `live.log` / `profile\` | 旧版无头页面链路专用（已不默认启用） |
 
 胶囊状态：余额 ≤ 20 转红字，包月不限量显示 `∞`，`auth` 显示「登录」，接口异常显示 `--`。悬停显示 `剩余 x / total　更新 hh:mm`，点击跳到积分页。
 
@@ -167,7 +176,8 @@ powershell -File "$env:USERPROFILE\.workbuddy\plugins\marketplaces\workbuddy-plu
 │   └── scripts/
 │       ├── agent.mjs                 # embed 模式主进程：CDP 注入 + 2s 对账
 │       ├── inject.js                 # 注入到页面的代码（Shadow DOM 胶囊）
-│       ├── live-credits.mjs          # 常驻无头页面，5s 轮询真实余额
+│       ├── live-direct.mjs           # 解密桌面端凭据直连计费接口，5s 一轮（默认）
+│       ├── live-credits.mjs          # 旧版：常驻无头页面轮询（已弃用，可回退）
 │       ├── fetch-credits.mjs         # 兜底抓取（--once / --login）
 │       ├── agent-loop.ps1            # 守护进程，任一子进程退出 3s 内拉起
 │       ├── start-agent.ps1           # 清残留 + 静默启动
@@ -192,18 +202,20 @@ powershell -File "$env:USERPROFILE\.workbuddy\plugins\marketplaces\workbuddy-plu
 | 胶囊位置偏了 | 定位靠 `.cr-permission-setting` 类名 + 高度启发式（`inject.js` 的 `findPill` / `pickBox`）。UI 大改版就改这两个函数；纯微调改 `GAP_PX` |
 | 胶囊不显示 | 说明没认到锚点，属预期行为：`findPill` 只认 `.cr-permission-setting` 或含「默认权限」的按钮，且要求它真的露在最上层（`isExposed` 用 `elementFromPoint` 判断）。非对话页、被全屏层盖住时会自动隐藏，回到对话页自动恢复。想看细节就查 `agent.log` 里的 `hidden:true` |
 | 数字和图标不居中 / 字体不一样 | 字体来自锚点按钮（`syncFont`），数字行高写死 `15px`（= 图标尺寸）。锚点字号变了会跟着变；对齐残差 0.5px 是文字栅格整像素吸附的下限，正常 |
-| 显示 `--` | 接口字段改名。看 `live.log` 的 `http 4xx` / `parse fail`，把新字段加进 `live-credits.mjs` 的 `parseBody` |
-| 显示「登录」 | 登录态失效，跑一次 `fetch-credits.mjs --login` |
-| 内存占用高 | 常驻无头 Chrome 约 100~150MB。把 `WB_LIVE_MS` 调大，或停掉 `live-credits.mjs` 只留兜底抓取 |
+| 显示 `--` | 接口字段改名或请求失败。看 `live-direct.log` 的 `http 4xx` / `no Accounts field` / `fetch err`，字段变了就改 `live-direct.mjs` 的 `fetchCredits` |
+| 显示「登录」 | WorkBuddy 桌面端登录态失效或 auth 文件读不到。重新登录桌面端即可（不用扫码、不用浏览器）；若一直不好，查 `live-direct.log` 的 `auth read fail` / `no credential` |
+| `no credential` 且确认已登录 | 看一眼 auth 文件是否存在：`%USERPROFILE%\.workbuddy\auth\workbuddy-desktop.info` 和 `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\` |
+| `WorkBuddy runtime not found` | 设环境变量 `WORKBUDDY_ELECTRON_BIN` 指向 `WorkBuddy-app.exe`（注意不是根目录的启动器 `WorkBuddy.exe`） |
+| 内存占用高 | `live-direct.mjs` 约 50MB，无 Chrome 进程；旧版无头页面方案约 100~150MB |
 
 ---
 
 ## 说明与边界
 
 - 本工具**不修改** WorkBuddy 安装文件，只通过官方支持的环境变量开 CDP，再往页面里加一个 DOM 节点
-- 读的是**你自己账号**的余额，数据只留在本机 `~/.workbuddy-credit-widget/`，不发往任何第三方
+- 凭据（`accessToken`）只在本机内存里解密，只发往 WorkBuddy 官方计费接口；源码里不含任何密钥，数据只留在本机 `~/.workbuddy-credit-widget/`，不发往任何第三方
+- 取数链路逆向自 WorkBuddy 桌面端的本地存储格式与官方计费接口，客户端升级后加密信封或接口字段可能变化，届时改 `live-direct.mjs` 的 `openField` / `fetchCredits`
 - 走的是渲染进程 DOM 启发式定位，属于非官方扩展点：**WorkBuddy 界面大改版后可能要重新对齐**，`inject.js` 里已经留好改点
-- 逆向的是网页版公开接口，字段可能随时变，届时改 `parseBody` 即可
 - 与 WorkBuddy 官方无关，非官方项目
 
 ## License
