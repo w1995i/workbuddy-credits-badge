@@ -269,17 +269,22 @@ async function fetchCredits(cred) {
     for (const a of accounts) {
         if (!a || typeof a !== 'object') continue;
         const n = (k) => (typeof a[k] === 'number' ? a[k] : 0);
-        const size = n('CycleCapacitySize');
-        const cycleRemain = n('CycleCapacityRemain');
-        const cycleUsed = n('CycleCapacityUsed');
-        const capRemain = n('CapacityRemain');
+        // 整数字段会抹掉小数；优先读 *Precise 字段（字符串，如 "51.51000055"），读不到再退回整数
+        const p = (k, fallback) => {
+            const v = parseFloat(a[k]);
+            return Number.isFinite(v) ? v : fallback;
+        };
+        const size = p('CycleCapacitySizePrecise', n('CycleCapacitySize'));
+        const cycleRemain = p('CycleCapacityRemainPrecise', n('CycleCapacityRemain'));
+        const cycleUsed = p('CycleCapacityUsedPrecise', n('CycleCapacityUsed'));
+        const capRemain = p('CapacityRemainPrecise', n('CapacityRemain'));
         let remain;
         if (size > 0) remain = cycleRemain;
         else if (cycleRemain > 0 || cycleUsed > 0) remain = cycleRemain;
         else remain = capRemain;
         if (remain < 0) remain = 0;
         credits += remain;
-        total += size > 0 ? size : n('CapacitySize');
+        total += size > 0 ? size : p('CapacitySizePrecise', n('CapacitySize'));
     }
     return { credits: Math.round(credits * 100) / 100, total: Math.round(total) };
 }

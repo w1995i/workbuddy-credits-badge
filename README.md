@@ -65,10 +65,10 @@ WorkBuddy 桌面端是 Electron。主进程识别环境变量 `WORKBUDDY_REMOTE_
 | 鉴权 | `Authorization: Bearer <accessToken>`，附带 `X-User-Id` / `X-Domain`（企业版再加 `X-Enterprise-Id` / `X-Tenant-Id`） |
 | 个人版接口 | `POST https://www.codebuddy.cn/v2/billing/meter/get-user-resource`（国际版域名 `www.workbuddy.ai`） |
 | 企业版接口 | 国内企业账号走 `POST /v2/billing/meter/get-enterprise-user-usage`，`limit - used` 得剩余，`limit=-1` 视为不限量 |
-| 余量算法 | 遍历 `Accounts[]`，按 `CycleCapacitySize / CycleCapacityRemain / CapacityRemain` 累加剩余与总额 |
+| 余量算法 | 遍历 `Accounts[]`，优先读 `*Precise` 小数字段（`CycleCapacityRemainPrecise` / `CapacityRemainPrecise` / `CycleCapacitySizePrecise`，字符串），读不到再退回整数字段，累加剩余与总额 |
 | 续期 | token 续期由 WorkBuddy 桌面端自己负责；脚本按 auth 文件 mtime 重读，换号 / 重登自动跟随 |
 
-> 新版直连接口返回的是整数积分（如 `282`）；旧版走无头页面抓 `get-user-resource-summary` 是两位小数（如 `282.55`），两个接口的统计口径略有差异，所以换链路后数值可能差不到 1 分。
+> 计费接口的整数字段（`CycleCapacityRemain` 等）会抹掉小数，脚本优先读同名的 `*Precise` 字符串字段（如 `"51.51000055"`），累加后保留两位小数显示，与旧版 `get-user-resource-summary` 接口的两位小数口径一致。
 >
 > 旧链路（`live-credits.mjs`，常驻无头 Chrome 页面内 fetch）仍保留在仓库里，需要时可以回退。
 

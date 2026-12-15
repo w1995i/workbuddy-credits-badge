@@ -41,7 +41,7 @@ description: 在 WorkBuddy 窗口内的输入框右上方嵌入一枚小胶囊�
 1. 读 auth 文件：`%USERPROFILE%\.workbuddy\auth\workbuddy-desktop.info`（或 `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\`）
 2. 字段是 `{"$wbEncrypted":1,"envelope":"..."}`（AES-256-GCM）；密钥：`ELECTRON_RUN_AS_NODE=1 <WorkBuddy-app.exe> -e "…loggerGet()"` 取 `atRestSecretKey`，`protectorKey = sha256(secret)`
 3. 运行时定位顺序：`WORKBUDDY_ELECTRON_BIN` → `WORKBUDDY_HOME` → `D:\workbuddy\versions\<ver>\WorkBuddy-app.exe` → `%LOCALAPPDATA%\Programs\WorkBuddy\versions\<ver>\WorkBuddy-app.exe`（根目录的 `WorkBuddy.exe` 是激活启动器，不能用）
-4. 带 `Authorization: Bearer <accessToken>` 请求接口，个人版累加 `Accounts[].CycleCapacityRemain`，企业版 `limit - used`（`limit=-1` 不限量）
+4. 带 `Authorization: Bearer <accessToken>` 请求接口，个人版优先读 `*Precise` 小数字段累加 `Accounts[].CycleCapacityRemainPrecise`（读不到退回整数 `CycleCapacityRemain`），企业版 `limit - used`（`limit=-1` 不限量）
 5. 密钥与凭据按 mtime 缓存，只有 auth 文件变化或解密失败才重新取；token 续期由桌面端负责
 
 ## 内嵌模式怎么工作
