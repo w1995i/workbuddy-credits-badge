@@ -56,7 +56,7 @@ function payloadOf(st) {
         return { text: '∞', tone: 'ok', title: `积分包月不限量  更新 ${stamp}` };
     }
     if (st.status === 'ok' && Number.isFinite(st.credits)) {
-        const num = Number(st.credits).toFixed(2);
+        const num = Number(st.credits).toFixed(2).replace(/\.?0+$/, '');
         const tot = Number.isFinite(st.total) && st.total > 0 ? ` / ${Math.round(st.total)}` : '';
         return {
             text: `${num}`,

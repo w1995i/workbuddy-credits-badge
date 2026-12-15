@@ -68,7 +68,7 @@ WorkBuddy 桌面端是 Electron。主进程识别环境变量 `WORKBUDDY_REMOTE_
 | 余量算法 | 遍历 `Accounts[]`，优先读 `*Precise` 小数字段（`CycleCapacityRemainPrecise` / `CapacityRemainPrecise` / `CycleCapacitySizePrecise`，字符串），读不到再退回整数字段，累加剩余与总额 |
 | 续期 | token 续期由 WorkBuddy 桌面端自己负责；脚本按 auth 文件 mtime 重读，换号 / 重登自动跟随 |
 
-> 计费接口的整数字段（`CycleCapacityRemain` 等）会抹掉小数，脚本优先读同名的 `*Precise` 字符串字段（如 `"51.51000055"`），累加后保留两位小数显示，与旧版 `get-user-resource-summary` 接口的两位小数口径一致。
+> 计费接口的整数字段（`CycleCapacityRemain` 等）会抹掉小数，脚本优先读同名的 `*Precise` 字符串字段（如 `"51.51000055"`），累加后最多保留两位小数显示（末尾的 0 不显示，如 251.50 显示为 251.5），与旧版 `get-user-resource-summary` 接口的两位小数口径一致。
 >
 > 旧链路（`live-credits.mjs`，常驻无头 Chrome 页面内 fetch）仍保留在仓库里，需要时可以回退。
 
