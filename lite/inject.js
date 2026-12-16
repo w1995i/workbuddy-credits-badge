@@ -67,7 +67,24 @@
 
   // ---------- 文案（跟界面语言走） ----------
 
+  // 界面语言以「默认权限」按钮上的实际文案为准。
+  // 同一个客户端可能 URL 带 locale=zh-CN 却渲染成英文界面（productIsOversea），
+  // 只认 locale 会把英文界面下的提示文案判成中文，所以它只作最后的兜底。
+  var langNow = '';
+
+  function sniffLang(el) {
+    if (!el) return '';
+    var txt = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ');
+    if (!txt) return '';
+    if (txt.indexOf('默认权限') >= 0) return 'zh';
+    if (/default\s*permission/i.test(txt)) return 'en';
+    return '';
+  }
+
   function uiLang() {
+    if (langNow) return langNow;
+    var sniffed = sniffLang(document.querySelector('.cr-permission-setting'));
+    if (sniffed) return sniffed;
     try {
       var loc = '';
       var m = String(location.search || '').match(/[?&]locale=([^&]+)/i);
@@ -225,7 +242,16 @@
     if (!pill) { hide(); return { ok: true, anchored: false }; }
 
     show();
-    if (pill.el) syncFont(pill.el);
+    if (pill.el) {
+      syncFont(pill.el);
+      // 定位到锚点后语言才有准头：变了立刻把已写上去的提示文案纠正过来
+      var sniffed = sniffLang(pill.el);
+      if (sniffed && sniffed !== langNow) {
+        langNow = sniffed;
+        var t2 = titleOf(badge.__wbcPayload);
+        if (badge.title !== t2) badge.title = t2;
+      }
+    }
 
     var h = Math.max(20, Math.min(40, Math.round(pill.r.height)));
     if (badge.style.height !== h + 'px') badge.style.height = h + 'px';
