@@ -1,0 +1,19 @@
+{
+  "name": "workbuddy-credits-badge-lite",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "WorkBuddy 积分徽章 · 单进程版",
+  "homepage": "https://github.com/w1995i/workbuddy-credits-badge",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node badge.mjs",
+    "probe": "node badge.mjs --probe"
+  },
+  "dependencies": {
+    "ws": "^8.23.2"
+  }
+}
