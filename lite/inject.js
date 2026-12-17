@@ -7,18 +7,20 @@
  *     + scroll/resize 事件触发，节流 150ms —— 界面不动时一次都不跑；
  *   - 观察器句柄挂在 window 上，重复注入会先断开旧的，不会叠加。
  *
- * 主进程这样调用：(injectSrc)(payload)
+ * 主进程这样调用：(injectSrc)(payload, buildId)
+ *   buildId 是 inject.js 源码的指纹，与页面里存的不一致时强制重建 DOM；
  * 返回 { ok, anchored } —— anchored 为 false 表示当前页面没找到锚点（预期行为）。
  */
-(function (initialPayload) {
+(function (initialPayload, BUILD) {
   'use strict';
 
   var HOST_ID = '__wb_credits_host';
   var BADGE_ID = '__wb_credits_badge';
   var GAP_PX = -8;
 
-  // 已经注入过：只更新数据 + 重新定位，不重建 DOM
-  if (typeof window.__wbCreditsSet === 'function' && document.getElementById(HOST_ID)) {
+  // 已经注入过、而且是同一份代码：只更新数据 + 重新定位，不重建 DOM。
+  // 必须比对 BUILD —— 程序更新后页面里还留着旧闭包，不重建的话跑的还是旧逻辑。
+  if (window.__wbCreditsBuild === BUILD && typeof window.__wbCreditsSet === 'function' && document.getElementById(HOST_ID)) {
     window.__wbCreditsSet(initialPayload);
     var r0 = window.__wbCreditsPlace ? window.__wbCreditsPlace() : { ok: true, anchored: false };
     return r0;
@@ -341,7 +343,20 @@
     document.addEventListener('visibilitychange', schedule, { passive: true });
   }
 
+  // 用户按 Enter 发消息时打个时间戳，主进程下一个节拍（≤5 秒）就会立刻补拉一次。
+  // 输入法选词时的回车（isComposing / keyCode 229）不算，避免误触发。
+  if (!window.__wbCreditsPokeBound) {
+    window.__wbCreditsPokeBound = true;
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter') return;
+      if (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.isComposing || e.keyCode === 229) return;
+      window.__wbCreditsPokeAt = Date.now();
+    }, true);
+  }
+
   // 暴露给主进程
+  window.__wbCreditsBuild = BUILD;
   window.__wbCreditsSet = setPayload;
   window.__wbCreditsPlace = place;
 
