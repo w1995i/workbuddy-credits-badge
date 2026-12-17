@@ -16,7 +16,9 @@
  * 环境变量：
  *   WB_CDP_PORT / WB_CDP_PORT_AI   CDP 端口，默认 9333 / 9343
  *   WB_TICK_MS                     主循环节拍，默认 5000
- *   WB_LIVE_MS                     页面可见时的拉数间隔，默认 60000
+ *   WB_LIVE_MS                     页面可见时的拉数间隔，默认 20000
+ *                                  页面里按 Enter 发消息会打一个时间戳，
+ *                                  下一个节拍立刻补拉一次（距上次拉数满 4 秒才补）
  *   WB_IDLE_MS                     客户端不在线时的重试间隔，默认 5000
  *   WB_MAX_BACKOFF                 失败退避上限，默认 300000
  *   WORKBUDDY_ELECTRON_BIN         手动指定 WorkBuddy-app.exe
@@ -48,7 +50,8 @@ const num = (k, d) => {
 };
 
 const TICK_MS = num('WB_TICK_MS', 5000);
-const LIVE_MS = num('WB_LIVE_MS', 60000);
+const LIVE_MS = num('WB_LIVE_MS', 20000);
+const POKE_GAP_MS = num('WB_POKE_GAP_MS', 4000);
 const IDLE_MS = num('WB_IDLE_MS', 5000);
 const MAX_BACKOFF = num('WB_MAX_BACKOFF', 300000);
 const LOCK_PORT = num('WB_LOCK_PORT', 9399);
@@ -328,6 +331,8 @@ class Runtime {
 
     this.nextLiveAt = 0;
     this.backoff = 0;
+    this.lastFetchAt = 0;      // 上次真正发请求的时间，poke 补拉要它做冷却
+    this.lastPokeAt = 0;       // 已消费过的页面打点时间戳
 
     this.cred = null;
     this.credPath = '';
@@ -355,6 +360,17 @@ class Runtime {
       }
     }
     return this.injectSrc;
+  }
+
+  // 源码指纹：由内容算出，代码改过就变。页面拿它判断是重建还是只更新数据，
+  // 否则程序更新后，页面里残留的旧闭包会一直顶着新代码跑。
+  buildId() {
+    const src = this.source();
+    if (this.buildSrc !== src) {
+      this.buildSrc = src;
+      this.build = createHash('sha256').update(src, 'utf8').digest('hex').slice(0, 12);
+    }
+    return this.build;
   }
 
   // --- 端口探测：连不上说明客户端没开，直接睡 ---
@@ -575,6 +591,7 @@ class Runtime {
   // --- 拉数 ---
   async refresh() {
     const now = Date.now();
+    this.lastFetchAt = now;
 
     let cred = null;
     try {
@@ -648,7 +665,7 @@ class Runtime {
   // --- 一次完整注入（只在首次连接或页面刷新后执行） ---
   async injectFull() {
     const src = this.source();
-    const expr = `(${src})(${JSON.stringify(this.payload())})`;
+    const expr = `(${src})(${JSON.stringify(this.payload())}, ${JSON.stringify(this.buildId())})`;
     try {
       const r = await this.evaluate(expr);
       this.injected = true;
@@ -686,17 +703,17 @@ class Runtime {
     }
   }
 
-  // 一次往返同时拿到可见性和注入是否还活着，省掉多余的 evaluate
+  // 一次往返同时拿到可见性、注入是否还活着、用户有没有按过 Enter，省掉多余的 evaluate
   async probePage() {
     try {
       const raw = await this.evaluate(
-        'JSON.stringify({v: document.visibilityState || "visible", b: !!window.__wbCreditsSet})'
+        'JSON.stringify({v: document.visibilityState || "visible", b: !!window.__wbCreditsSet, p: window.__wbCreditsPokeAt || 0})'
       );
       const parsed = JSON.parse(raw || '{}');
-      return { visible: parsed.v === 'visible', alive: !!parsed.b };
+      return { visible: parsed.v === 'visible', alive: !!parsed.b, poke: Number(parsed.p) || 0 };
     } catch (e) {
       this.drop();
-      return { visible: false, alive: false };
+      return { visible: false, alive: false, poke: 0 };
     }
   }
 
@@ -719,6 +736,13 @@ class Runtime {
       return;
     }
     if (!page.visible) return;       // 窗口不可见：不拉也不推
+
+    // 用户刚按过 Enter 发消息：不等 20 秒的常规间隔，立刻补拉一次
+    // （冷却 4 秒，否则连续打字会把请求打满）
+    if (page.poke && page.poke > this.lastPokeAt) {
+      this.lastPokeAt = page.poke;
+      if (Date.now() - this.lastFetchAt >= POKE_GAP_MS) this.nextLiveAt = 0;
+    }
 
     if (Date.now() >= this.nextLiveAt) await this.refresh();
     await this.pushIfChanged();
