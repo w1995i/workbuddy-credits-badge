@@ -11,7 +11,8 @@
  *   4. 页面不可见时不拉数；
  *   5. 失败指数退避，不撞固定节拍；
  *   6. 凭证与解密密钥按 mtime / keyId 缓存，不在热路径上重启 Electron；
- *   7. 不写 state.json（需要观察时用 WB_SNAPSHOT=1 打开）。
+ *   7. 不写 state.json（需要观察时用 WB_SNAPSHOT=1 打开）；
+ *   8. 日志只记状态变化与失败，成功轮询不写（1 秒一档下那是每小时几千行噪音）。
  *
  * 环境变量：
  *   WB_CDP_PORT / WB_CDP_PORT_AI   CDP 端口，默认 9333 / 9343
@@ -20,6 +21,9 @@
  *                                  页面里按 Enter 发消息会打一个时间戳，
  *                                  下一个节拍立刻补拉一次（距上次拉数满 4 秒才补）
  *   WB_IDLE_MS                     客户端不在线时的重试间隔，默认 5000
+ *   WB_IDLE_TICK_MS                暂停态（失焦/不可见）的探测间隔，默认 5000
+ *   WB_FOCUS_ONLY=0                关闭「窗口可见但失焦时不拉数」（默认开启）
+ *   WB_RETRY_MS                    拉数失败后的首次重试间隔，默认 5000
  *   WB_MAX_BACKOFF                 失败退避上限，默认 300000
  *   WORKBUDDY_ELECTRON_BIN         手动指定 WorkBuddy-app.exe
  *   WB_SNAPSHOT=1                  每轮把状态写进 ~/.wb-badge/state.json
@@ -53,9 +57,17 @@ const TICK_MS = num('WB_TICK_MS', 5000);
 const LIVE_MS = num('WB_LIVE_MS', 20000);
 const POKE_GAP_MS = num('WB_POKE_GAP_MS', 4000);
 const IDLE_MS = num('WB_IDLE_MS', 5000);
+// 失焦 / 不可见时不再跟着 1 秒节拍醒：探测间隔放到这里（聚焦/可见后立即回到 TICK_MS）
+const IDLE_TICK_MS = num('WB_IDLE_TICK_MS', 5000);
 const MAX_BACKOFF = num('WB_MAX_BACKOFF', 300000);
+// 失败后的首次重试间隔，与 LIVE_MS 解耦：LIVE_MS 压到 1 秒时，
+// 若退避也从 1 秒起算，服务端一抖动就会变成每秒一次的硬撞。
+const RETRY_MS = num('WB_RETRY_MS', 5000);
 const LOCK_PORT = num('WB_LOCK_PORT', 9399);
 const WRITE_SNAPSHOT = process.env.WB_SNAPSHOT === '1';
+// 窗口可见但不在前台（切到别的窗口/被遮挡）时也暂停拉数，切回来下一拍立即补拉。
+// 设 WB_FOCUS_ONLY=0 可退回旧行为（只要可见就拉）。
+const FOCUS_ONLY = process.env.WB_FOCUS_ONLY !== '0';
 
 // ---------- 日志（按 512KB 轮转，不会无限长） ----------
 
@@ -449,8 +461,9 @@ class Runtime {
         let msg = null;
         try { msg = JSON.parse(raw.toString()); } catch (e) { return; }
         if (msg && msg.id && this.pending.has(msg.id)) {
-          const { resolve: rs } = this.pending.get(msg.id);
+          const { resolve: rs, timer } = this.pending.get(msg.id);
           this.pending.delete(msg.id);
+          if (timer) clearTimeout(timer);
           rs(msg);
         }
       });
@@ -479,6 +492,12 @@ class Runtime {
     this.targetId = null;
     this.online = false;
     this.injected = false;
+    // 必须逐个 reject：只 clear 的话，等在 send() 上的 tick 会永久挂住，
+    // 主循环的 Promise.all 就再也走不到下一拍（表现为「进程活着但彻底静默」）。
+    for (const [, entry] of this.pending) {
+      if (entry.timer) clearTimeout(entry.timer);
+      try { entry.reject(new Error('dropped')); } catch (e) {}
+    }
     this.pending.clear();
   }
 
@@ -486,21 +505,31 @@ class Runtime {
     return new Promise((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return reject(new Error('not connected'));
       const id = ++this.seq;
-      this.pending.set(id, { resolve });
-      try {
-        this.ws.send(JSON.stringify({ id, method, params: params || {} }), (err) => {
-          if (err) { this.pending.delete(id); reject(err); }
-        });
-      } catch (e) {
-        this.pending.delete(id);
-        reject(e);
-      }
-      setTimeout(() => {
-        if (this.pending.has(id)) {
+      const entry = { resolve, reject, timer: null };
+      this.pending.set(id, entry);
+
+      entry.timer = setTimeout(() => {
+        if (this.pending.get(id) === entry) {
           this.pending.delete(id);
           reject(new Error(`timeout ${method}`));
         }
       }, 8000);
+
+      const fail = (err) => {
+        if (this.pending.get(id) === entry) {
+          this.pending.delete(id);
+          clearTimeout(entry.timer);
+          reject(err);
+        }
+      };
+
+      try {
+        this.ws.send(JSON.stringify({ id, method, params: params || {} }), (err) => {
+          if (err) fail(err);
+        });
+      } catch (e) {
+        fail(e);
+      }
     });
   }
 
@@ -602,7 +631,7 @@ class Runtime {
 
     if (!cred) {
       this.state = { ...this.state, status: 'auth', updatedAt: now, msg: '登录态失效，点击登录' };
-      this.backoff = Math.min(this.backoff ? this.backoff * 2 : LIVE_MS, MAX_BACKOFF);
+      this.backoff = Math.min(this.backoff ? this.backoff * 2 : RETRY_MS, MAX_BACKOFF);
       this.nextLiveAt = now + this.backoff;
       log(`${this.tag()} no credential, retry in ${this.backoff}ms`);
       return;
@@ -621,11 +650,14 @@ class Runtime {
         msg: '',
       };
       this.backoff = 0;
-      this.nextLiveAt = Date.now() + LIVE_MS;
-      log(`${this.tag()} credits=${r.unlimited ? '∞' : r.credits} total=${r.total}`);
+      // 以下请求的「开始时间」为基准，再留 0.5 秒吸收请求耗时与节拍抖动。
+      // 若用完成时刻 + LIVE_MS，10 秒的间隔会固定滑到下一个 5 秒节拍，实测变成 15 秒。
+      // 成功拉数不写日志：1 秒一档下它只是噪音（每小时 3600 行同样的内容），
+      // 真正值得留痕的是「数值变了」，那一行在 pushIfChanged 里。
+      this.nextLiveAt = now + LIVE_MS - 500;
     } catch (e) {
       if (/^http 401/.test(e.message)) { this.cred = null; this.key = null; }
-      this.backoff = Math.min(this.backoff ? this.backoff * 2 : LIVE_MS, MAX_BACKOFF);
+      this.backoff = Math.min(this.backoff ? this.backoff * 2 : RETRY_MS, MAX_BACKOFF);
       this.nextLiveAt = Date.now() + this.backoff;
       this.state = { ...this.state, msg: String(e.message).slice(0, 120), updatedAt: this.state.updatedAt || Date.now() };
       if (this.state.status !== 'ok') this.state.status = 'fail';
@@ -695,8 +727,9 @@ class Runtime {
         `(function(){ if(!window.__wbCreditsSet) return false; window.__wbCreditsSet(${payload}); return true; })()`
       );
       if (!alive) { this.injected = false; return; }   // 页面刷新过，下轮重注入
+      const shown = this.payload();
       this.lastPushSig = sig;
-      log(`${this.tag()} pushed ${this.payload().text}`);
+      log(`${this.tag()} pushed ${shown.text}${shown.total ? ` / ${shown.total}` : ''} ${shown.stamp || ''}`.trim());
     } catch (e) {
       log(`${this.tag()} push failed ${String(e.message).slice(0, 120)}`);
       this.drop();
@@ -707,35 +740,50 @@ class Runtime {
   async probePage() {
     try {
       const raw = await this.evaluate(
-        'JSON.stringify({v: document.visibilityState || "visible", b: !!window.__wbCreditsSet, p: window.__wbCreditsPokeAt || 0})'
+        'JSON.stringify({v: document.visibilityState || "visible", f: document.hasFocus(), b: !!window.__wbCreditsSet, p: window.__wbCreditsPokeAt || 0})'
       );
       const parsed = JSON.parse(raw || '{}');
-      return { visible: parsed.v === 'visible', alive: !!parsed.b, poke: Number(parsed.p) || 0 };
+      return { visible: parsed.v === 'visible', focused: !!parsed.f, alive: !!parsed.b, poke: Number(parsed.p) || 0 };
     } catch (e) {
       this.drop();
-      return { visible: false, alive: false, poke: 0 };
+      return { visible: false, focused: false, alive: false, poke: 0 };
     }
   }
 
   // --- 一个节拍：待机 / 连接 / 注入 / 按可见性拉数 / 变化才推 ---
+  // paused=true 表示这一拍什么都没干（离线 / 不可见 / 失焦），主循环据此把间隔放到 IDLE_TICK_MS
   async tick() {
     if (!this.online) {
       const ok = await this.connect();
-      if (!ok) return;               // 客户端没开：什么都不做，回待机
+      if (!ok) { this.paused = true; return; }   // 客户端没开：什么都不做，回待机
     }
 
     if (!this.injected) {
       const ok = await this.injectFull();
-      if (!ok) return;
+      if (!ok) { this.paused = true; return; }
     }
 
     const page = await this.probePage();
     if (!page.alive) {               // 页面刷新过，注入丢了
       this.injected = false;
       await this.injectFull();
+      this.paused = false;
       return;
     }
-    if (!page.visible) return;       // 窗口不可见：不拉也不推
+    if (!page.visible) { this.paused = true; return; }   // 窗口不可见：不拉也不推，降频探测
+
+    // 可见但不在前台（切去别的窗口、被遮挡）：也不拉；切回来立刻补一次
+    if (FOCUS_ONLY && !page.focused) {
+      this.paused = true;
+      if (!this.blurred) { this.blurred = true; log(`${this.tag()} idle (window blurred)`); }
+      return;
+    }
+    this.paused = false;
+    if (this.blurred) {
+      this.blurred = false;
+      this.nextLiveAt = 0;
+      log(`${this.tag()} active (window focused)`);
+    }
 
     // 用户刚按过 Enter 发消息：不等 20 秒的常规间隔，立刻补拉一次
     // （冷却 4 秒，否则连续打字会把请求打满）
@@ -764,7 +812,7 @@ function writeSnapshot(runtimes) {
 
 async function main() {
   const runtimes = PRODUCTS.map((cfg) => new Runtime(cfg));
-  log(`badge start pid=${process.pid} node=${process.version} products=${runtimes.map((r) => r.cfg.key).join('+')}`);
+  log(`badge start pid=${process.pid} node=${process.version} products=${runtimes.map((r) => r.cfg.key).join('+')} live=${LIVE_MS}ms tick=${TICK_MS}ms idleTick=${IDLE_TICK_MS}ms retry=${RETRY_MS}ms`);
 
   for (;;) {
     const started = Date.now();
@@ -772,7 +820,13 @@ async function main() {
       log(`${r.tag()} tick error ${String(e && e.message).slice(0, 120)}`);
     })));
     writeSnapshot(runtimes);
-    await sleep(Math.max(500, TICK_MS - (Date.now() - started)));
+
+    // 所有产品都闲着（离线 / 不可见 / 失焦）时不再每 1 秒醒一次：
+    // 离线用 IDLE_MS，其余用 IDLE_TICK_MS；只要有一个在跑就回到 TICK_MS。
+    let delay = TICK_MS;
+    if (runtimes.every((r) => !r.online)) delay = Math.max(TICK_MS, IDLE_MS);
+    else if (runtimes.every((r) => r.paused !== false)) delay = Math.max(TICK_MS, IDLE_TICK_MS);
+    await sleep(Math.max(500, delay - (Date.now() - started)));
   }
 }
 
