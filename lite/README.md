@@ -11,7 +11,7 @@
 | 维度 | 原实现 | 本版 |
 |---|---|---|
 | 进程 | 4 个 node + 2 个 PowerShell | 1 个 node + 1 个 wscript 守护 |
-| 内存 | 约 250~300 MB | 约 70 MB（node 52 + wscript 18）|
+| 内存 | 约 250~300 MB | 约 70 MB（node 52 + wscript 18） |
 | 启动 | 计划任务 → powershell.exe，闪黑窗 | 计划任务 → wscript.exe，无窗口 |
 | 注入 | 每 2 秒重跑整份脚本 | 只注入一次，之后只推几十字节 |
 | 页面定位 | 每 300ms 定时轮询 | MutationObserver + ResizeObserver，空闲时 0 次 |
@@ -29,7 +29,7 @@
 | `start-silent.vbs` | 静默启动 + 守护。node 非 0 退出时 5 秒后拉起 |
 | `install.ps1` | 安装：探测 node、设 CDP 环境变量、注册登录自启任务 |
 | `node-path.txt` | 由 install.ps1 生成，记录使用的 node 路径 |
-| `node_modules/ws` | 唯一的运行时依赖（154KB，纯 JS）|
+| `node_modules/ws` | 唯一的运行时依赖（154KB，纯 JS） |
 
 ## 安装
 
@@ -77,7 +77,9 @@ Get-Content "$env:USERPROFILE\.wb-badge\badge.log" -Tail 20 -Wait
 Stop-Process -Name node -ErrorAction SilentlyContinue   # 守护会在 5 秒后拉起
 ```
 
-`badge.log` 超过 512KB 会自动轮转为 `badge.log.1`。
+`badge.log` 只记**状态变化与失败**：启动、连上/断开、注入、解密密钥、拉数失败、数值变化。成功的轮询逐条不写（1 秒一档那是每小时 3600 行一模一样的噪音），所以正常情况下文件几乎是空的——**长时间没有新行是正常的**，不是卡住。
+
+超过 512KB 会自动轮转为 `badge.log.1`。
 
 要观察完整状态机（online / injected / credits），启动前设 `WB_SNAPSHOT=1`，会额外写 `~/.wb-badge/state.json`。
 
@@ -89,14 +91,17 @@ Stop-Process -Name node -ErrorAction SilentlyContinue   # 守护会在 5 秒后�
 |---|---|---|
 | `WB_CDP_PORT` | 9333 | WorkBuddy 的 CDP 端口 |
 | `WB_CDP_PORT_AI` | 9343 | WorkBuddy AI 的 CDP 端口 |
-| `WB_TICK_MS` | 5000 | 主循环节拍 |
-| `WB_LIVE_MS` | 60000 | 页面可见时的拉数间隔 |
+| `WB_TICK_MS` | 5000 | 主循环节拍，拉数间隔比它小的时候必须一起改小 |
+| `WB_IDLE_TICK_MS` | 5000 | 暂停态（失焦 / 不可见 / 离线）的探测间隔，恢复聚焦后立即回到 `WB_TICK_MS` |
+| `WB_LIVE_MS` | 20000 | 页面可见且在前台时的拉数间隔 |
+| `WB_FOCUS_ONLY` | 未设置（即开启） | 设为 0 关闭「窗口可见但失焦时暂停拉数」 |
+| `WB_RETRY_MS` | 5000 | 拉数失败后的首次重试间隔，与 `WB_LIVE_MS` 无关 |
 | `WB_MAX_BACKOFF` | 300000 | 失败退避上限 |
 | `WB_LOCK_PORT` | 9399 | 单实例锁端口 |
 | `WORKBUDDY_ELECTRON_BIN` | 自动探测 | 手动指定 `WorkBuddy-app.exe` |
 | `WB_SNAPSHOT` | 未设置 | 设为 1 时写 state.json |
 
-想更省电把 `WB_LIVE_MS` 调到 300000（5 分钟），余额这类数据变化本来就慢。
+要 1 秒更新就把 `WB_LIVE_MS` 和 `WB_TICK_MS` 一起设成 1000：只改前者会被 5 秒节拍量化回 5 秒。代价是单客户端每小时约 3600 次请求。反过来想省电，把 `WB_LIVE_MS` 调到 300000（5 分钟）即可——余额这类数据变化本来就慢。
 
 ## 工作原理
 
@@ -108,7 +113,7 @@ Stop-Process -Name node -ErrorAction SilentlyContinue   # 守护会在 5 秒后�
                    │    └ 不通 → 睡 5 秒再看（客户端没开就零开销）
                    ├─ 通了 → /json/list 找页面 target → WebSocket 连 CDP
                    ├─ Runtime.evaluate 注入 inject.js（只做一次）
-                   ├─ 读文档可见性 → 可见才拉数
+                   ├─ 读文档可见性 + 焦点 → 可见且在前台才拉数（切回来立刻补一次）
                    ├─ 解密 ~/.workbuddy/auth/workbuddy-desktop.info 里的 accessToken
                    │    └ 密钥由 WorkBuddy-app.exe 私有 binding 提供，按 keyId 缓存
                    ├─ POST 官方计费接口 → 内存里的 state

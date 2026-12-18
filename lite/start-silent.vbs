@@ -32,6 +32,14 @@ If Not fso.FileExists(scriptPath) Then
 End If
 
 shell.CurrentDirectory = here
+
+' Poll interval in milliseconds. badge.mjs defaults to 20000.
+' 1000 = refresh every second. The main loop tick must shrink with it, otherwise
+' the 5s tick quantises the interval back up to 5s.
+' This file must stay pure ASCII: wscript reads it as ANSI.
+shell.Environment("PROCESS")("WB_LIVE_MS") = "1000"
+shell.Environment("PROCESS")("WB_TICK_MS") = "1000"
+
 cmd = """" & nodePath & """ """ & scriptPath & """"
 
 Do

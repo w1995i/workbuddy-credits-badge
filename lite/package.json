@@ -1,6 +1,6 @@
 {
   "name": "workbuddy-credits-badge-lite",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "private": true,
   "type": "module",
   "description": "WorkBuddy 积分徽章 · 单进程版",
